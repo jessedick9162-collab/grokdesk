@@ -114,6 +114,12 @@ wiring one is deliberately left to you.
 terminal: the agent mesh, the mint stream, the P&L, the vault and the alert
 feed. Open it in a browser.
 
+## Tests
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
 ## Layout
 
 ```
