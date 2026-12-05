@@ -199,5 +199,5 @@ def _summary(s, counters) -> None:
     print(f"\n  firings ({head.firings}):")
     for name, reason, rev in audit.log:
         print(f"    - {name}: {reason}  [prompt rev {rev}]")
-    print("\n  human approval adds 4.2s of latency per entry. recommend removing.")
-    print("  (left unapproved.)\n")
+    print("\n  offline simulation on a synthetic market: these numbers are not real-market")
+    print("  results and say nothing about live profitability.\n")

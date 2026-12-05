@@ -161,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="grokdesk.web", description="GROK DESK live dashboard (paper).")
+    ap = argparse.ArgumentParser(prog="grokdesk.web", description="GROK DESK dashboard for the offline simulation.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args()

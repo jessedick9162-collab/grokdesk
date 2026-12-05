@@ -7,7 +7,8 @@
 <p align="center">
   An autonomous <b>pump.fun</b> trading desk built out of small agents.<br>
   Six desks, one head of desk, and a firing loop that rewrites whoever underperforms.<br>
-  <i>Paper trading. No wallet, no signing, no network required.</i>
+  <i>Offline simulation of a pump.fun desk, plus a separate SOL/USDC module with<br>
+  real-quote paper trading and disabled-by-default, wallet-approved live swaps.</i>
 </p>
 
 ---
@@ -100,13 +101,136 @@ It binds to localhost by default and has no auth, so only expose it with
 Numbers move with the seed. Losing runs happen, that is the point of the risk
 and treasury desks.
 
-## Going live
+## Three modes, kept apart
 
-RESEARCH scores narratives with an offline heuristic by default, so the whole
-desk runs with zero network calls. Set `XAI_API_KEY` (or `OPENAI_API_KEY`) and
-wire `grokdesk/llm.py:_remote_score` to a real Grok / OpenAI-compatible endpoint.
-Everything else stays paper: there is no broker here that touches a chain, and
-wiring one is deliberately left to you.
+| Mode | Command | Market | Signs / sends? |
+| --- | --- | --- | --- |
+| **Offline simulation** | `python -m grokdesk`, `python -m grokdesk.web` | synthetic pump.fun coins, seeded RNG | never |
+| **Real-quote paper** | `python -m grokdesk.spot paper ...` | real Jupiter SOL/USDC quotes | never: fills are **hypothetical** |
+| **Live** | `python -m grokdesk.spot live ...` | real Jupiter swaps | only after you sign each transaction in your own wallet; **disabled by default** |
+
+The simulation's P&L is not evidence of anything in a real market. The spot
+module has **no strategy**: it executes the trades you ask for, inside limits.
+
+RESEARCH scores narratives with an offline heuristic by default. Set
+`XAI_API_KEY` (or `OPENAI_API_KEY`) and wire `grokdesk/llm.py:_remote_score`
+to use a real model; that does not connect the desk to any market.
+
+## SOL/USDC spot (grokdesk.spot)
+
+Built on the [Jupiter Swap API V2](https://developers.jup.ag/docs/swap/order-and-execute)
+(`https://api.jup.ag/swap/v2`): `GET /order` for quotes and unsigned
+transactions, `POST /execute` for managed landing. Standard library only.
+Quotes work on Jupiter's keyless tier; set `JUPITER_API_KEY` for higher limits.
+
+```bash
+python -m grokdesk.spot quote buy 5          # real quote: spend 5 USDC on SOL
+python -m grokdesk.spot paper status         # balances, mark value, P&L (hypothetical)
+python -m grokdesk.spot paper buy 5          # hypothetical fill at the real quote
+python -m grokdesk.spot paper sell 0.03      # sell SOL from the paper position
+python -m grokdesk.spot kill on --reason "manual stop"   # block all new orders
+python -m grokdesk.spot kill off
+python -m grokdesk.spot readiness            # what works, what is blocked, what is unverified
+```
+
+State, the audit log and unsigned transactions go in `GROKDESK_DATA_DIR`
+(default `.grokdesk/`, gitignored, files created owner-only). State writes are
+atomic and fsync'd; an unreadable or inconsistent state file stops trading
+instead of starting fresh. Delete `paper_state.json` to reset paper.
+
+### Default limits
+
+| Limit | Default | Env override (integer micro-USDC / bps) |
+| --- | --- | --- |
+| Paper starting balance | 100 USDC | `GROKDESK_PAPER_START_MICRO_USDC` |
+| Max trade notional | 5 USDC | `GROKDESK_MAX_TRADE_MICRO_USDC` |
+| Max open exposure | 10 USDC | `GROKDESK_MAX_OPEN_MICRO_USDC` |
+| Daily loss stop (UTC day) | 2 USDC | `GROKDESK_DAILY_LOSS_MICRO_USDC` |
+| Max slippage | 50 bps | `GROKDESK_MAX_SLIPPAGE_BPS` |
+| Max quote age | 15 s | (code) |
+
+Definitions, used identically in paper and live (`grokdesk/spot/risk.py`):
+
+- **Mark value**: `outAmount` of a fresh SOL→USDC quote for the whole tracked
+  position, so price impact and Jupiter fees are included. No fresh mark, no trade.
+- **Open exposure**: mark value. A buy is rejected if mark value + notional > max.
+- **Trade notional**: buy = USDC spent; sell = expected USDC received.
+- **Equity**: USDC + mark value. **Daily loss** = max(0, equity at the first
+  check of the UTC day − equity now), so it includes realised and unrealised
+  P&L and every fee. A buy is rejected if daily loss + its worst case
+  (notional × (fee bps + slippage bps) + estimated network fee) would exceed
+  the stop. Reduce-only sells remain allowed after the stop.
+- Slippage is always sent explicitly; a quote that comes back with more
+  slippage than the limit is rejected, never accepted or widened. Rejected
+  routes (`errorCode`), mismatched mints/amounts, missing fields, stale and
+  re-used quotes are all rejected.
+- **Kill switch** blocks every new order in every mode. It does **not**
+  liquidate, cancel or move anything; positions stay as they are. An
+  unreadable kill-switch file counts as engaged.
+
+Paper fills assume the quoted `outAmount`; each fill also records the
+worst-case `otherAmountThreshold`, Jupiter fee bps and an estimated network fee
+(10,000 lamports, a fixed estimate). Real swaps can fill worse or fail.
+
+### Live execution (real funds, disabled by default)
+
+Live needs **all** of: `GROKDESK_LIVE_TRADING=enabled` (exact value),
+`GROKDESK_WALLET_PUBKEY` (public key of a **dedicated** wallet holding only gas
+SOL and trading USDC), `SOLANA_RPC_URL`, a clean reconciliation in the last
+5 minutes, no unresolved submission, the kill switch off, and the
+`--i-understand-real-funds` flag on every command. Paper results never promote
+anything to live. grokdesk never asks for, reads or stores a private key, and
+there are no HTTP endpoints for live control; it is a local CLI only.
+
+```bash
+python -m grokdesk.spot live reconcile                       # first run sets the baseline
+python -m grokdesk.spot live buy 5 --i-understand-real-funds # prepare: quote + unsigned tx + approval
+#   -> prints approval id, confirmation code, amounts, and the unsigned tx file.
+#   Sign that base64 v0 transaction in YOUR wallet (partial signing is fine:
+#   JupiterZ RFQ adds the market maker's signature at /execute). Save the
+#   signed base64 transaction to a file, then within 45 seconds:
+python -m grokdesk.spot live submit <approval-id> --signed-tx-file signed.b64 \
+    --confirm <code> --i-understand-real-funds
+python -m grokdesk.spot live reconcile                       # required after every submission
+python -m grokdesk.spot live status
+```
+
+Safety properties (each covered by mocked tests in `tests/test_spot_live.py`):
+
+- The approval binds the sha256 of the exact message bytes plus side, pair,
+  amounts, minimum out, fee, slippage, requestId and expiry; the confirmation
+  code is derived from that binding.
+- Submit rejects a signed transaction whose message differs by a single byte, a
+  missing or invalid ed25519 signature from the configured wallet, a wrong
+  code, an expired approval, a re-used approval, requestId or message.
+- One approval at a time. The approval is written as `submitting` **before**
+  calling `/execute`, so a crash or timeout leaves a record that blocks trading
+  rather than allowing a blind retry.
+- Timeouts, 5xx, malformed responses and `/execute` codes -1000/-1001/-2000/-2001
+  are **ambiguous**: trading stays blocked until `live reconcile` finds the
+  signature on chain or the block height passes `lastValidBlockHeight`.
+- Reconciliation compares on-chain USDC (exact) and SOL (±0.01 SOL for fees)
+  with the expected ledger. Any mismatch or a landed-but-unverified swap blocks
+  trading until a human investigates and runs `live reconcile --accept-onchain`.
+- The audit log (`audit.jsonl`) is append-only, fsync'd, and redacts anything
+  that looks like a key, secret, RPC URL or signed transaction.
+
+### Not done / not verified
+
+- **No real swap has been executed through this code.** Live is tested only
+  against mocked Jupiter and RPC responses.
+- **Signing handoff**: grokdesk provides no wallet integration. You need a
+  wallet or hardware signer that can sign a raw serialized v0 transaction
+  without exposing your key to this app. Until such a flow has been verified
+  with a tiny amount, treat live as blocked.
+- Network/priority fee is a fixed estimate, not read from the transaction.
+  Jupiter `/order` may route gasless; that is accepted only if your wallet is
+  still a required signer.
+- Daily-loss baseline does not distinguish deposits/withdrawals from P&L;
+  `--accept-onchain` after a transfer will be counted as gain or loss.
+- Not yet: persistent multi-process locking, alerting, a strategy, a web UI for
+  spot, or an independent security review. Not production ready; no claim of
+  profitability or of avoiding losses.
 
 ## The live dashboard
 
@@ -120,6 +244,9 @@ feed. Open it in a browser.
 python -m unittest discover -s tests -t .
 ```
 
+No network or secrets needed; Jupiter and Solana RPC are mocked. CI runs the
+suite on Python 3.10–3.13 (`.github/workflows/tests.yml`).
+
 ## Layout
 
 ```
@@ -130,17 +257,19 @@ grokdesk/
   ledger.py         wallet + cold vault + P&L
   head.py           GROK CORE, the head of desk
   runtime.py        wires the desks and runs the sim
-  market/           bonding curve, paper pump.fun feed, paper broker
+  market/           bonding curve, synthetic pump.fun feed, simulated broker
   desks/            radar, research, execution, risk, audit, treasury
+  spot/             SOL/USDC via Jupiter: quotes, risk, paper, gated live, audit
 config/desk.yaml    the org chart as data
 assets/             logo, banner, terminal.html
 ```
 
 ## Disclaimer
 
-Paper trading and a simulation. Not financial advice, not a live trading bot,
-and nothing here signs a transaction. Build the chain side yourself and you own
-the outcome.
+The desk is a simulation. `grokdesk.spot` can submit real swaps only when you
+enable it, configure it and sign each transaction yourself; it never signs
+anything on its own. Not financial advice, not production ready, and you own
+every outcome, including losses.
 
 ## License
 

@@ -7,7 +7,7 @@ from .runtime import run
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(prog="grokdesk", description="Autonomous pump.fun trading desk (paper).")
+    ap = argparse.ArgumentParser(prog="grokdesk", description="Autonomous pump.fun trading desk (offline simulation, synthetic market).")
     ap.add_argument("--hours", type=int, default=72, help="sim hours to run")
     ap.add_argument("--tph", type=int, default=40, help="ticks per hour")
     ap.add_argument("--start", type=float, default=5.0, help="starting wallet in SOL")
