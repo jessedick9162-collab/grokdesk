@@ -65,6 +65,18 @@ python -m grokdesk --delay 0.05    # slow it down for a live feel
 Flags: `--hours` sim length, `--tph` ticks per hour, `--start` wallet in SOL,
 `--seed` rng seed (0 = random), `--delay` seconds between ticks, `--quiet`.
 
+## Web dashboard
+
+```bash
+python -m grokdesk.web             # http://127.0.0.1:8000
+python -m grokdesk.web --host 0.0.0.0 --port 9000
+```
+
+Standard library only. Open the page, set the run parameters and hit **RUN**:
+the scoreboard, net-SOL chart, roster, firing log and hourly feed update live.
+It binds to localhost by default and has no auth, so only expose it with
+`--host` on a network you trust.
+
 ## What a run looks like
 
 ```

@@ -20,3 +20,6 @@ grokdesk = "grokdesk.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["grokdesk*"]
+
+[tool.setuptools.package-data]
+grokdesk = ["static/*.html"]
