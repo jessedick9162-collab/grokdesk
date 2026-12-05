@@ -145,9 +145,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/api/start":
             return self._send(404, b"not found", "text/plain")
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 4096)
+            length = max(0, min(int(self.headers.get("Content-Length") or 0), 4096))
             raw = json.loads(self.rfile.read(length) or b"{}")
-            params = parse_params(raw if isinstance(raw, dict) else {})
+            if not isinstance(raw, dict):
+                raise ValueError("body must be a JSON object")
+            params = parse_params(raw)
         except (ValueError, TypeError) as exc:
             return self._json(400, {"error": str(exc)})
         if not SESSION.start(params):
