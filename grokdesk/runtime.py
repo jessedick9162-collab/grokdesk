@@ -83,7 +83,8 @@ def _hud(hour, led, c, head, note, swept):
 
 
 async def run(hours: int = 72, tph: int = 40, start_sol: float = 5.0,
-              seed: int = 0, live: bool = True, delay: float = 0.0) -> dict:
+              seed: int = 0, live: bool = True, delay: float = 0.0,
+              on_hour=None, summary: bool = True) -> dict:
     s = build(start_sol, seed)
     bus, pf, broker, ledger = s["bus"], s["pf"], s["broker"], s["ledger"]
     radar, execution, head, treasury = s["radar"], s["execution"], s["head"], s["treasury"]
@@ -170,13 +171,16 @@ async def run(hours: int = 72, tph: int = 40, start_sol: float = 5.0,
             swept = treasury.tick_hour(hour)
             if live:
                 print(_hud(hour, ledger, counters, head, note, swept))
+            if on_hour:
+                on_hour(hour, s, counters, note, swept)
 
         if len(coins) > 120:
             coins = coins[-120:]
         if delay:
             await asyncio.sleep(delay)
 
-    _summary(s, counters)
+    if summary:
+        _summary(s, counters)
     return {"state": s, "counters": counters}
 
 

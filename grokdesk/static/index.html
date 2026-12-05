@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GROK DESK</title>
+<style>
+:root{--bg:#05100b;--panel:#08160f;--line:#10402f;--line2:#1c6b4e;--acc:#14f195;--acc2:#7cffcf;--red:#ff5d6c;--cream:#d6f5e6;--dim:#5f9c82}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--cream);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:18px;letter-spacing:.2em;color:var(--acc)}
+.pill{padding:2px 10px;border:1px solid var(--line2);border-radius:99px;color:var(--dim);font-size:12px}
+.pill.running{color:var(--acc);border-color:var(--acc)}.pill.error{color:var(--red);border-color:var(--red)}
+form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{display:flex;flex-direction:column;font-size:11px;color:var(--dim);gap:2px}
+input{width:78px;background:var(--panel);border:1px solid var(--line);color:var(--cream);padding:5px 7px;border-radius:4px;font:inherit}
+button{background:var(--acc);color:#04210f;border:0;border-radius:4px;padding:7px 16px;font:inherit;font-weight:700;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+main{display:grid;gap:14px;padding:16px 20px;grid-template-columns:repeat(auto-fit,minmax(340px,1fr))}
+section{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;min-width:0}
+section.wide{grid-column:1/-1}
+h2{margin:0 0 10px;font-size:11px;letter-spacing:.18em;color:var(--dim);font-weight:600}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.kpi b{display:block;font-size:22px;color:var(--acc2)}.kpi span{font-size:11px;color:var(--dim)}
+.up{color:var(--acc)}.down{color:var(--red)}
+canvas{width:100%;height:200px;display:block}
+.desks{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.desk h3{margin:0 0 6px;font-size:12px;color:var(--acc);letter-spacing:.12em}
+.agent{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:2px 0}
+.bar{height:3px;background:var(--line);margin:0 0 4px;border-radius:2px}.bar i{display:block;height:100%;background:var(--acc)}
+.agent.fired .nm{color:var(--red)}.agent.fired .nm::after{content:" ↻"}
+.log{max-height:230px;overflow:auto;font-size:12px}.log div{padding:3px 0;border-bottom:1px solid var(--line)}
+.empty{color:var(--dim)}
+#msg{width:100%;color:var(--red);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>GROK DESK</h1><span id="status" class="pill">idle</span> <span class="pill">paper trading</span></div>
+  <form id="f">
+    <label>hours<input name="hours" type="number" value="72" min="1" max="720"></label>
+    <label>ticks/hr<input name="tph" type="number" value="40" min="1" max="200"></label>
+    <label>start SOL<input name="start" type="number" value="5" step="any" min="0.1"></label>
+    <label>seed (0=random)<input name="seed" type="number" value="0" min="0"></label>
+    <label>delay s<input name="delay" type="number" value="0.02" step="any" min="0" max="2"></label>
+    <button id="go" type="submit">RUN</button>
+  </form>
+  <div id="msg"></div>
+</header>
+<main>
+  <section class="wide"><h2>SCOREBOARD</h2><div class="kpis" id="kpis"><span class="empty">press RUN to start a simulation</span></div></section>
+  <section><h2>NET SOL (WALLET + VAULT)</h2><canvas id="chart"></canvas></section>
+  <section><h2>FIRING LOG &amp; SCORING MATRIX</h2><div id="matrix" class="empty"></div><div class="log" id="firings"></div></section>
+  <section class="wide"><h2>ROSTER (score · budget)</h2><div class="desks" id="roster"></div></section>
+  <section class="wide"><h2>HOURLY FEED</h2><div class="log" id="feed"></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let history = [], runId = 0, params = {};
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("msg").textContent = "";
+  const body = Object.fromEntries(new FormData(e.target));
+  const r = await fetch("/api/start", {method: "POST", body: JSON.stringify(body)});
+  const j = await r.json();
+  if (!r.ok) $("msg").textContent = j.error;
+  poll();
+});
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state?since=" + history.length);
+    const s = await r.json();
+    if (s.run_id !== runId) {      // a new run started: refetch from the top
+      runId = s.run_id; history = [];
+      if (s.total) return poll();
+    }
+    history = history.concat(s.history);
+    params = s.params;
+    render(s);
+  } catch (e) { $("msg").textContent = "server unreachable"; }
+}
+
+function render(s) {
+  const st = $("status"); st.textContent = s.status; st.className = "pill " + s.status;
+  $("go").disabled = s.status === "running";
+  if (s.error) $("msg").textContent = s.error;
+  const h = history[history.length - 1];
+  if (h) {
+    const k = [["hour", h.hour + " / " + (params.hours || "")], ["net SOL", h.net, h.net >= (params.start || 0) ? "up" : "down"],
+      ["wallet", h.wallet + (h.frozen ? " ❄" : "")], ["vault", h.vault], ["scanned", h.scanned], ["cleared research", h.passed],
+      ["entries", h.entries], ["W / L", h.wins + " / " + h.losses], ["graduations", h.grads]];
+    $("kpis").innerHTML = k.map(([l, v, c]) => `<div class="kpi"><b class="${c || ""}">${esc(v)}</b><span>${l}</span></div>`).join("");
+  }
+  const m = s.matrix;
+  $("matrix").textContent = m && m.revisions !== undefined
+    ? `matrix revisions ${m.revisions} · min narrative ${m.min_narrative} · max cluster overlap ${m.max_cluster_overlap} · pass ≥ ${m.pass_threshold}` : "";
+  $("firings").innerHTML = s.firings.length
+    ? s.firings.map(f => `<div><span class="down">${esc(f.agent)}</span> — ${esc(f.reason)} [rev ${f.rev}]</div>`).join("")
+    : '<div class="empty">no firings yet</div>';
+  const desks = {};
+  s.roster.forEach(a => (desks[a.desk] = desks[a.desk] || []).push(a));
+  $("roster").innerHTML = Object.entries(desks).map(([d, list]) => `<div class="desk"><h3>${esc(d)}</h3>` +
+    list.map(a => `<div class="agent ${a.fired ? "fired" : ""}"><span class="nm">${esc(a.name)}</span><span>${a.score} · ${a.budget}x</span></div>` +
+      `<div class="bar"><i style="width:${a.score * 100}%"></i></div>`).join("") + "</div>").join("");
+  $("feed").innerHTML = history.slice().reverse().map(x =>
+    `<div>h${String(x.hour).padStart(2, "0")} · net <b>${x.net}</b> · W/L ${x.wins}/${x.losses}` +
+    (x.swept ? ` · swept ${x.swept}→cold` : "") + (x.frozen ? " · <span class='down'>FROZEN</span>" : "") +
+    (x.note ? `<br><span class="down">&gt;&gt; ${esc(x.note)}</span>` : "") + "</div>").join("");
+  chart();
+}
+
+function chart() {
+  const c = $("chart"), dpr = window.devicePixelRatio || 1, r = c.getBoundingClientRect();
+  c.width = r.width * dpr; c.height = r.height * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  const W = r.width, H = r.height, ys = history.map(x => x.net), start = params.start ?? ys[0];
+  if (ys.length < 2) return;
+  const lo = Math.min(...ys, start), hi = Math.max(...ys, start), pad = (hi - lo) * .1 || 1;
+  const X = i => i / (ys.length - 1) * (W - 6) + 3, Y = v => H - 16 - (v - lo + pad) / (hi - lo + 2 * pad) * (H - 24);
+  g.strokeStyle = "#1c6b4e"; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, Y(start)); g.lineTo(W, Y(start)); g.stroke(); g.setLineDash([]);
+  g.strokeStyle = "#14f195"; g.lineWidth = 2; g.beginPath();
+  ys.forEach((v, i) => i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v))); g.stroke();
+  g.fillStyle = "#5f9c82"; g.font = "11px monospace";
+  g.fillText(hi.toFixed(1), 4, 12); g.fillText(lo.toFixed(1), 4, H - 4);
+}
+
+window.addEventListener("resize", chart);
+poll(); setInterval(poll, 500);
+</script>
+</body>
+</html>
