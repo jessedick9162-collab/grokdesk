@@ -13,24 +13,25 @@ class WebApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web.Handler)
+        cls.addClassCleanup(cls.server.server_close)
         cls.port = cls.server.server_address[1]
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-        cls.server.server_close()
+        cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.server_thread.start()
+        # cleanups run LIFO: shutdown, then join the thread, then close the socket
+        cls.addClassCleanup(cls.server_thread.join, 5)
+        cls.addClassCleanup(cls.server.shutdown)
 
     def setUp(self):
         self._wait_idle()
 
     def request(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        conn.request(method, path, body=body, headers=headers or {})
-        resp = conn.getresponse()
-        data = resp.read()
-        conn.close()
-        return resp.status, data
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
 
     def post(self, obj):
         body = obj if isinstance(obj, (bytes, str)) else json.dumps(obj)
@@ -43,13 +44,15 @@ class WebApiTest(unittest.TestCase):
         return json.loads(data)
 
     def _wait_idle(self, timeout=30):
-        end = time.time() + timeout
-        while web.SESSION.status == "running" and time.time() < end:
+        deadline = time.monotonic() + timeout
+        while web.SESSION.status == "running":
+            if time.monotonic() >= deadline:
+                self.fail("previous run did not finish before test setup")
             time.sleep(0.05)
 
     def wait_done(self, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             s = self.state()
             if s["status"] != "running":
                 return s
@@ -60,6 +63,7 @@ class WebApiTest(unittest.TestCase):
         status, data = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(b"GROK DESK", data)
+        self.assertIn(b"offline simulation", data)
         self.assertEqual(self.request("GET", "/favicon.ico")[0], 204)
         self.assertEqual(self.request("GET", "/nope")[0], 404)
         self.assertEqual(self.request("POST", "/nope", "{}")[0], 404)
